@@ -23,3 +23,5 @@ spec:
       kind: Deployment
     - group: ""
       kind: Service
+    - group: policy
+      kind: PodDisruptionBudget

@@ -16,6 +16,7 @@ REPOSITORY = "https://github.com/AZ1600/platform-engineering-gitops-argocd.git"
 FILES = (
     "manifests/deployment.yaml",
     "manifests/service.yaml",
+    "manifests/poddisruptionbudget.yaml",
     "argocd/application.yaml",
     "argocd/project.yaml",
 )
@@ -47,6 +48,7 @@ def validate_documents(documents):
 
     deploy = documents.get("manifests/deployment.yaml")
     service = documents.get("manifests/service.yaml")
+    pdb = documents.get("manifests/poddisruptionbudget.yaml")
     app = documents.get("argocd/application.yaml")
     project = documents.get("argocd/project.yaml")
 
@@ -96,6 +98,18 @@ def validate_documents(documents):
     require(nested(service, "spec", "type") == "ClusterIP",
             "NGINX service must remain internal ClusterIP")
 
+    require(nested(deploy, "spec", "replicas") == 2,
+            "retain two NGINX replicas")
+    require(nested(pdb, "apiVersion") == "policy/v1"
+            and nested(pdb, "kind") == "PodDisruptionBudget",
+            "expected policy/v1 PodDisruptionBudget")
+    require(type(nested(pdb, "spec", "minAvailable")) is int
+            and nested(pdb, "spec", "minAvailable") == 1
+            and nested(pdb, "spec", "maxUnavailable") is None,
+            "PDB must retain one available replica")
+    require(nested(pdb, "spec", "selector") == {"matchLabels": selector},
+            "PDB selector must match Deployment selector")
+
     require(nested(app, "spec", "project") == "gitops-demo",
             "Argo CD Application must stay in restricted project")
     require(nested(app, "spec", "source", "repoURL") == REPOSITORY,
@@ -118,8 +132,9 @@ def validate_documents(documents):
     cluster_resources = nested(project, "spec", "clusterResourceWhitelist") or []
     def kinds(rows):
         return {(r.get("group"), r.get("kind")) for r in rows if isinstance(r, dict)}
-    require(kinds(resources) == {("apps", "Deployment"), ("", "Service")}
-            and len(resources) == 2, "AppProject namespace resource allowlist widened")
+    require(kinds(resources) == {("apps", "Deployment"), ("", "Service"),
+                                 ("policy", "PodDisruptionBudget")}
+            and len(resources) == 3, "AppProject namespace resource allowlist widened")
     require(kinds(cluster_resources) == {("", "Namespace")}
             and len(cluster_resources) == 1, "AppProject cluster resource allowlist widened")
 

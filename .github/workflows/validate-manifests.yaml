@@ -62,7 +62,7 @@ jobs:
     name: Kubernetes runtime validation
     needs: validate
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Check out repository
@@ -91,6 +91,9 @@ jobs:
 
       - name: Verify Kubernetes workload and runtime security
         run: bash scripts/verify-kubernetes-runtime.sh
+
+      - name: Verify workload disruption protection and recovery
+        run: bash scripts/verify-workload-resilience.sh
 
       - name: Collect Kubernetes failure diagnostics
         if: failure()
