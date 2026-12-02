@@ -62,7 +62,7 @@ jobs:
     name: Kubernetes runtime validation
     needs: validate
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - name: Check out repository
@@ -94,6 +94,17 @@ jobs:
 
       - name: Verify workload disruption protection and recovery
         run: bash scripts/verify-workload-resilience.sh
+
+      - name: Verify Argo CD reconciliation and self-healing
+        run: bash scripts/verify-argocd-self-healing.sh
+
+      - name: Collect Argo CD failure diagnostics
+        if: failure()
+        run: |
+          kubectl --context kind-gitops-ci get applications -n argocd -o yaml || true
+          kubectl --context kind-gitops-ci get pods -n argocd || true
+          kubectl --context kind-gitops-ci logs -n argocd statefulset/argocd-application-controller --tail=100 || true
+          kubectl --context kind-gitops-ci logs -n argocd deployment/argocd-repo-server --tail=100 || true
 
       - name: Collect Kubernetes failure diagnostics
         if: failure()
