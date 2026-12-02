@@ -65,5 +65,24 @@ class GitOpsPolicyTests(unittest.TestCase):
         self.expect_rejected("cluster resource allowlist")
 
 
+    def test_rejects_single_replica(self):
+        self.docs["manifests/deployment.yaml"]["spec"]["replicas"] = 1
+        self.expect_rejected("two NGINX replicas")
+
+    def test_rejects_weakened_disruption_budget(self):
+        self.docs["manifests/poddisruptionbudget.yaml"]["spec"]["minAvailable"] = 0
+        self.expect_rejected("one available replica")
+
+    def test_rejects_incorrect_pdb_selector(self):
+        self.docs["manifests/poddisruptionbudget.yaml"]["spec"]["selector"] = {}
+        self.expect_rejected("PDB selector")
+
+    def test_rejects_widened_namespace_resource_permissions(self):
+        self.docs["argocd/project.yaml"]["spec"]["namespaceResourceWhitelist"].append(
+            {"group": "*", "kind": "*"}
+        )
+        self.expect_rejected("namespace resource allowlist")
+
+
 if __name__ == "__main__":
     unittest.main()
