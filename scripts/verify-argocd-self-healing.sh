@@ -114,10 +114,17 @@ echo "Introducing controlled replica drift..."
 
 started=$(date +%s)
 
-drift=$(k -n nginx scale deployment/nginx \
-  --replicas=1 -o jsonpath='{.spec.replicas}')
+drift=$(k -n nginx patch deployment nginx \
+  --type=merge \
+  -p '{"spec":{"replicas":1}}' \
+  -o jsonpath='{.spec.replicas}')
 
-test "$drift" = "1"
+echo "Replica count returned by API: $drift"
+
+if [[ "$drift" != "1" ]]; then
+  echo "FAIL: expected patched replica count of 1, got $drift"
+  exit 1
+fi
 
 echo "Configuration drift introduced: VERIFIED"
 echo "Live replicas requested: 1"
