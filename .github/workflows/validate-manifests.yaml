@@ -8,6 +8,8 @@ on:
       - main
     paths:
       - "manifests/**"
+      - "scripts/**"
+      - "tests/**"
       - "argocd/**"
       - ".github/workflows/validate-manifests.yaml"
 
@@ -55,3 +57,52 @@ jobs:
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/ad3b08c5045129d7bb1eeffd8e61719b2c8dd1e2/argoproj.io/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
             /work/manifests \
             /work/argocd
+
+  runtime-validation:
+    name: Kubernetes runtime validation
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install verified kind binary
+        run: |
+          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64 -o kind
+          echo "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa  kind" | sha256sum --check
+          sudo install -m 0755 kind /usr/local/bin/kind
+          kind version
+
+      - name: Install Kubernetes client
+        run: |
+          curl -fsSLO https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+          curl -fsSLO https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl.sha256
+          echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check
+          sudo install -m 0755 kubectl /usr/local/bin/kubectl
+
+      - name: Create isolated Kubernetes cluster
+        run: |
+          kind create cluster --name gitops-ci --wait 120s --image kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f --kubeconfig "$RUNNER_TEMP/gitops-kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/gitops-kubeconfig" >> "$GITHUB_ENV"
+
+      - name: Verify Kubernetes workload and runtime security
+        run: bash scripts/verify-kubernetes-runtime.sh
+
+      - name: Collect Kubernetes failure diagnostics
+        if: failure()
+        run: |
+          kubectl --context kind-gitops-ci get all -n nginx || true
+          kubectl --context kind-gitops-ci describe pods -n nginx || true
+          kubectl --context kind-gitops-ci get events -n nginx || true
+          kubectl --context kind-gitops-ci logs -n nginx -l app=nginx --tail=100 || true
+
+      - name: Delete temporary Kubernetes cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null 2>&1; then
+            kind delete cluster --name gitops-ci
+          fi
