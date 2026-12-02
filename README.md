@@ -1,953 +1,186 @@
-# Platform Engineering GitOps with Argo CD
+# Secure GitOps Continuous Delivery with Argo CD
 
-A secure GitOps continuous-delivery project demonstrating how Kubernetes changes move from a developer branch through validation, protected pull requests, Argo CD reconciliation, and into a hardened Kubernetes workload.
+A hands-on Platform Engineering project demonstrating declarative Kubernetes delivery, restricted Argo CD permissions, hardened workloads and automated recovery validation in ephemeral Kubernetes clusters.
 
 [![Validate Kubernetes manifests](https://github.com/AZ1600/platform-engineering-gitops-argocd/actions/workflows/validate-manifests.yaml/badge.svg)](https://github.com/AZ1600/platform-engineering-gitops-argocd/actions/workflows/validate-manifests.yaml)
 
----
+**Kubernetes · Argo CD · GitHub Actions · kind · NGINX · Dependabot**
 
-## Overview
+## Verified engineering results
 
-This project demonstrates a secure GitOps continuous-delivery workflow using **Argo CD, Kubernetes and GitHub Actions**.
+| Control or measurement | Result |
+| --- | --- |
+| GitOps policy regression tests | 16 passed |
+| Kubernetes runtime security | Passed on both NGINX replicas |
+| Last healthy replica eviction | Blocked by the Pod Disruption Budget |
+| Permitted pod eviction and replacement | Passed; 17 seconds to restore two ready replicas |
+| GitOps drift correction | Passed; 18 seconds to restore the desired state |
+| Application health and internal HTTP connectivity | Verified after reconciliation |
 
-Kubernetes resources are defined declaratively in Git.
-
-Changes follow a controlled delivery path:
-
-```text
-Developer
-    ↓
-Feature Branch
-    ↓
-Pull Request
-    ↓
-CI Validation
-    ↓
-Protected Main Branch
-    ↓
-Argo CD
-    ↓
-Automated Reconciliation
-    ↓
-Kubernetes
-    ↓
-Healthy + Synced
-```
-
-GitHub Actions validates configuration before merge, while Argo CD continuously compares the desired state stored in Git with the Kubernetes cluster and reconciles differences automatically.
-
-The project is currently demonstrated using a local **Docker Desktop Kubernetes cluster**.
-
-The same GitOps model can later be adapted for managed Kubernetes environments such as **Amazon EKS**.
-
----
-
-## Project Overview
-
-![GitOps with Argo CD Project Overview](docs/screenshots/gitops-argocd-overview.png)
-
-The project combines Git-based change control, CI validation, Argo CD reconciliation, Kubernetes workload security and runtime verification.
-
-The design demonstrates the separation between:
-
-```text
-Change authoring
-      ↓
-Configuration validation
-      ↓
-Merge approval
-      ↓
-Desired state
-      ↓
-Automated reconciliation
-      ↓
-Runtime verification
-```
-
-Git remains the source of truth while Argo CD is responsible for continuously driving the Kubernetes cluster toward that declared state.
-
----
+Source: [Successful CI run, 2 December 2026](https://github.com/AZ1600/platform-engineering-gitops-argocd/actions/runs/46931781853). An earlier [self-healing run](https://github.com/AZ1600/platform-engineering-gitops-argocd/actions/runs/46927561158) recorded 21 seconds. These are individual controlled lab measurements, not production availability or recovery guarantees.
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    DEV["Developer"]
-    BRANCH["Feature branch"]
-    PR["Pull request"]
-    CI["GitHub Actions<br/>manifest validation"]
-    MAIN["Protected main"]
-    ARGO["Argo CD"]
-    K8S["Kubernetes cluster"]
-
-    DEV --> BRANCH
-    BRANCH --> PR
-    PR --> CI
-    CI --> MAIN
-    MAIN --> ARGO
-    ARGO --> K8S
-
-    subgraph NS["nginx namespace"]
-        SVC["ClusterIP Service"]
-        DEP["NGINX Deployment"]
-        POD1["Pod 1"]
-        POD2["Pod 2"]
-
-        SVC --> DEP
-        DEP --> POD1
-        DEP --> POD2
+flowchart TD
+    Dev[Developer] --> PR[Pull request]
+    Bot[Dependabot] --> PR
+    PR --> Static[Static validation and policy tests]
+    Static --> Runtime[Ephemeral kind cluster tests]
+    Runtime --> Review[Review and approval]
+    Review --> Main[main: approved desired state]
+    Main --> Argo[Argo CD application controller]
+    Argo --> Dep
+    Argo --> Svc
+    Argo --> PDB
+    subgraph Workload[nginx namespace]
+        Dep[NGINX Deployment: 2 replicas]
+        Svc[ClusterIP Service: port 80]
+        PDB[Pod Disruption Budget: minAvailable 1]
+        Dep --> P1[Non-root NGINX pod]
+        Dep --> P2[Non-root NGINX pod]
+        Svc --> P1
+        Svc --> P2
+        PDB -. eviction protection .-> P1
+        PDB -. eviction protection .-> P2
     end
-
-    K8S --> SVC
+    Dep -. observed state .-> Argo
 ```
 
-### Architecture Responsibilities
+The pull-request workflow checks proposed changes in an isolated cluster. The persistent Argo CD Application tracks `main`, not feature branches. In CI only, a temporary Application is configured to reconcile the exact checked-out Git revision.
 
-**GitHub**
+## Automated validation pipeline
 
-Stores the declarative desired state and provides pull-request-based change control.
+| Job | Validation |
+| --- | --- |
+| Validate YAML and Kubernetes schemas | 16 regression tests, repository-specific policy baseline, Yamllint, strict Kubeconform validation including Argo CD custom resources |
+| Kubernetes runtime validation | Create kind cluster, deploy manifests, check runtime security, test voluntary evictions and pod replacement, install Argo CD, verify drift correction, collect failure diagnostics and clean up |
 
-**GitHub Actions**
+CI uses Ubuntu 24.04, `contents: read`, SHA-pinned checkout actions with credential persistence disabled, a digest-pinned validation image and kind node image, checksum-verified kind and kubectl downloads, and a commit-pinned Argo CD installation manifest. The runtime lab uses Kubernetes 1.35.0 and Argo CD 3.6.4.
 
-Validates YAML quality and Kubernetes schemas before configuration is merged.
+The intended review process is to approve changes only after both jobs pass. Repository branch protection is configured separately from workflow YAML; verify the required checks in GitHub settings.
 
-**Protected `main`**
+## Kubernetes workload security
 
-Represents the approved desired state of the environment.
+- Non-root UID and GID 101; RuntimeDefault seccomp configured.
+- Read-only root filesystem, no privilege escalation, all Linux capabilities dropped.
+- ServiceAccount token automount disabled; bounded memory-backed `/tmp`.
+- Digest-pinned unprivileged NGINX image, CPU and memory requests and limits.
+- Readiness and liveness probes; internal ClusterIP Service.
+- Two replicas; rolling updates with `maxUnavailable: 0` and `maxSurge: 1`.
 
-**Argo CD**
+The [runtime test](scripts/verify-kubernetes-runtime.sh) checks actual identity, token absence, read-only root mount, effective capabilities, no-new-privileges, temporary storage and HTTP connectivity in both pods. The [policy checker](scripts/check_gitops_policies.py) protects the documented repository baseline; it is not a Kubernetes admission controller.
 
-Continuously monitors Git and reconciles the Kubernetes cluster when the desired state changes.
+## Workload resilience
 
-**Kubernetes**
+A [Pod Disruption Budget](manifests/poddisruptionbudget.yaml) requires at least one available replica. The [resilience test](scripts/verify-workload-resilience.sh) reduces redundancy inside the isolated test cluster, confirms that the Eviction API rejects eviction of the last healthy replica, restores the intended replica count and verifies a permitted eviction and replacement.
 
-Runs the application workload and reports deployment and health status.
+HTTP connectivity is checked after eviction. A PDB limits supported voluntary evictions; it does not prevent all failures, direct pod deletion or guarantee zero downtime. This single-node CI lab does not establish multi-node high availability.
 
----
+## Argo CD reconciliation and self-healing
 
-## GitOps Workflow
+The [Application](argocd/application.yaml) enables automated synchronisation, pruning and self-healing, with `allowEmpty: false`. The [AppProject](argocd/project.yaml) restricts the source repository, in-cluster destination, `nginx` namespace and allowed resource types (Deployment, Service, PodDisruptionBudget and Namespace).
 
-A typical change follows this lifecycle:
-
-1. A developer creates a feature branch.
-2. Kubernetes or Argo CD configuration is changed.
-3. A pull request is opened against `main`.
-4. GitHub Actions validates YAML quality and Kubernetes schemas.
-5. The protected branch allows the change to be merged after the required check passes.
-6. Argo CD detects the new commit on `main`.
-7. Argo CD compares the desired state in Git with the live Kubernetes state.
-8. Argo CD synchronizes any required changes.
-9. Kubernetes performs the rollout.
-10. Argo CD reports the application as `Healthy` and `Synced`.
-
-This demonstrates a core GitOps principle:
-
-> Infrastructure changes are introduced through Git rather than through unmanaged manual changes to the cluster.
-
----
-
-## Technologies
-
-- Kubernetes
-- Argo CD
-- Docker Desktop
-- GitHub
-- GitHub Actions
-- GitHub branch protection
-- NGINX
-- Yamllint
-- Kubeconform
-- GitOps
-
----
-
-## Repository Structure
-
-```text
-platform-engineering-gitops-argocd/
-├── .github/
-│   └── workflows/
-│       └── validate-manifests.yaml
-│
-├── argocd/
-│   ├── application.yaml
-│   └── project.yaml
-│
-├── docs/
-│   └── screenshots/
-│       ├── gitops-argocd-overview.png
-│       ├── argocd-resource-tree.png
-│       ├── kubectl-resources.png
-│       ├── nginx-application.png
-│       └── protected-pr-validation.png
-│
-├── manifests/
-│   ├── deployment.yaml
-│   └── service.yaml
-│
-└── README.md
+```mermaid
+flowchart TD
+    A[Git: 2 desired replicas] --> B[Argo CD: Synced and Healthy]
+    B --> C[CI patches live Deployment to 1 replica]
+    C --> D[Argo CD detects drift]
+    D --> E[Automatic sync operation succeeds]
+    E --> F[2 ready and available replicas restored]
+    F --> G[Synced and Healthy; HTTP verified]
 ```
 
----
+The [self-healing test](scripts/verify-argocd-self-healing.sh) verifies the exact Git revision, introduces drift through the Kubernetes API, then waits for a new successful sync operation and restoration of two available replicas without issuing a manual sync or scale-up command. Automatic pruning is configured but is not separately exercised by this test.
 
-# Components
+## Automated dependency maintenance
 
-## Argo CD Application
+[Dependabot](.github/dependabot.yml) is configured to check GitHub Actions and Docker image references in Kubernetes manifests weekly on Mondays at 09:00 Europe/London time. Proposed updates are reviewed through pull requests and the CI pipeline; no automatic merge is configured here. Manually pinned installation URLs and binary versions still need separate maintenance.
 
-`argocd/application.yaml` defines the application managed by Argo CD.
-
-The Application configures:
-
-- Git repository source
-- `main` as the tracked revision
-- `manifests/` as the deployment path
-- Target Kubernetes cluster
-- Target `nginx` namespace
-- Automated synchronization
-- Automatic pruning
-- Self-healing
-- Namespace creation
-- Retry and exponential backoff behaviour
-
-The automated policy allows Argo CD to restore the live cluster when it drifts from the desired state in Git.
-
----
-
-## Argo CD Project
-
-`argocd/project.yaml` defines an Argo CD `AppProject`.
-
-Rather than allowing unrestricted deployment privileges, the project limits:
-
-- The approved Git repository
-- The allowed Kubernetes destination
-- The permitted namespace
-- The permitted resource types
-
-This provides a stronger security boundary around what the GitOps application can deploy.
-
----
-
-## Kubernetes Deployment
-
-`manifests/deployment.yaml` defines the NGINX workload.
-
-The Deployment contains two replicas and uses a rolling-update strategy.
-
-It also defines:
-
-- Readiness probes
-- Liveness probes
-- CPU requests
-- CPU limits
-- Memory requests
-- Memory limits
-- ReplicaSet revision history
-- Minimum ready time
-- Deployment progress timeout
-
-The deployment strategy uses:
+## Repository structure
 
 ```text
-maxUnavailable: 0
-maxSurge: 1
-```
-
-allowing Kubernetes to introduce a replacement Pod before removing an existing ready replica.
-
----
-
-## Kubernetes Service
-
-`manifests/service.yaml` provides stable internal access to the NGINX Pods.
-
-The Service:
-
-- Selects Pods using the `app: nginx` label
-- Exposes port `80`
-- Routes traffic to the named container HTTP port
-- Uses `ClusterIP`
-
-The workload itself listens on port `8080` using the unprivileged NGINX image.
-
----
-
-# Workload Security
-
-The NGINX workload was intentionally hardened rather than running with default container privileges.
-
-The container:
-
-- Runs as non-root UID `101`
-- Runs as non-root GID `101`
-- Uses the official unprivileged NGINX image
-- Uses an image pinned by digest
-- Uses a read-only root filesystem
-- Prevents privilege escalation
-- Drops all Linux capabilities
-- Uses the `RuntimeDefault` seccomp profile
-- Does not automatically mount a Kubernetes ServiceAccount token
-- Uses memory-backed temporary storage
-
-These controls reduce the permissions available to the workload if the container is compromised.
-
----
-
-## Container Security Model
-
-```text
-NGINX Container
-      │
-      ├── runAsNonRoot
-      ├── UID / GID 101
-      ├── readOnlyRootFilesystem
-      ├── allowPrivilegeEscalation: false
-      ├── capabilities: DROP ALL
-      ├── RuntimeDefault seccomp
-      ├── no automatic API token
-      └── digest-pinned image
-```
-
-Security is applied as part of the declarative Kubernetes configuration rather than being treated as a separate manual step.
-
----
-
-# Software Supply Chain Controls
-
-The project also applies controls before Kubernetes configuration reaches the cluster.
-
-These include:
-
-- Pull-request-based changes
-- Protected `main` branch
-- Required CI validation
-- Minimal GitHub Actions permissions
-- Pinned GitHub Actions dependencies
-- Pinned validation container image
-- YAML linting
-- Kubernetes schema validation
-- Container image digest pinning
-
-This creates two layers of protection:
-
-```text
-Before Merge
-    ↓
-CI + Pull Request Controls
-    ↓
-Approved Desired State
-    ↓
-Argo CD Reconciliation
-    ↓
-Hardened Runtime Workload
-```
-
----
-
-# Continuous Integration
-
-GitHub Actions validates repository changes before they are merged.
-
-## YAML Linting
-
-Yamllint validates:
-
-- YAML syntax
-- Formatting
-- Indentation
-- Duplicate keys
-- Trailing whitespace
-- Missing final newlines
-- Common YAML quality problems
-
-The workflow checks:
-
-```text
-manifests/
+.github/
+  dependabot.yml
+  workflows/validate-manifests.yaml
 argocd/
-.github/workflows/
-```
-
----
-
-## Kubernetes Schema Validation
-
-Kubeconform performs strict schema validation across both the Kubernetes workload manifests and the Argo CD custom resources:
-
-```text
+  application.yaml
+  project.yaml
 manifests/
-argocd/
+  deployment.yaml
+  service.yaml
+  poddisruptionbudget.yaml
+scripts/
+  check_gitops_policies.py
+  verify-kubernetes-runtime.sh
+  verify-workload-resilience.sh
+  verify-argocd-self-healing.sh
+tests/
+  test_gitops_policies.py
+docs/
+  gitops-implementation-guide.md
+  screenshots/
 ```
 
-Standard Kubernetes resources are validated against the built-in Kubernetes schemas.
+## Run locally
 
-Argo CD `Application` and `AppProject` resources are validated against pinned CRD schemas from the CRDs catalog, ensuring the GitOps control-plane configuration is structurally validated alongside the workload it deploys.
-
-The workflow includes:
-
-- Strict Kubernetes schema validation
-- Argo CD custom-resource schema validation
-- Validation summary output
-- Minimal `contents: read` permissions
-- Pinned GitHub Actions dependencies
-- Pinned Kubeconform container image
-- Pinned Argo CD CRD schema source
-- Job timeout
-- Concurrency cancellation
-
-Passing schema validation alone does not guarantee that configuration is safe. A valid Kubernetes manifest can still enable root execution, mount API credentials or expose a public Service.
-
-## GitOps Security Policy Regression Checks
-
-CI also runs `scripts/check_gitops_policies.py` and 12 negative/positive regression tests in `tests/test_gitops_policies.py`. These repository-specific checks preserve the hardened NGINX workload and scoped Argo CD settings, including:
-
-- Non-root execution, disabled ServiceAccount token mounting, read-only root filesystem, dropped capabilities and digest-pinned image
-- Probes, resource budgets, private ClusterIP Service and consistent Pod selectors
-- Argo CD tracking only `main` from the approved repository and deploying to the `nginx` namespace
-- An `AppProject` limited to that repository, namespace and approved resource kinds
-
-Run locally with Python and PyYAML (`yamllint==1.37.1` installs PyYAML as a dependency):
+For static checks, clone the repository, create a Python virtual environment and install the linter (which also installs PyYAML):
 
 ```bash
+git clone https://github.com/AZ1600/platform-engineering-gitops-argocd.git
+cd platform-engineering-gitops-argocd
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install yamllint==1.37.1
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 python3 scripts/check_gitops_policies.py
 ```
 
-These checks protect the **currently documented demo configuration**. They are not admission policies, do not verify a live cluster and must be reviewed when the application's intended permissions or deployment model change.
-
-Passing CI confirms the configured YAML, schemas and repository-specific policy assertions. Runtime behaviour is verified separately inside the Kubernetes cluster.
-
----
-
-# Local Environment
-
-## Prerequisites
-
-Install:
-
-- Docker Desktop with Kubernetes enabled
-- `kubectl`
-- Git
-- Argo CD CLI, optional but recommended
-
-Confirm access:
+For local deployment, use Docker Desktop Kubernetes or another dedicated lab cluster, Git and kubectl. Confirm the context before making changes:
 
 ```bash
 kubectl config current-context
 kubectl cluster-info
 ```
 
-For this project, the expected local context is:
-
-```text
-docker-desktop
-```
-
----
-
-# Install Argo CD Locally
-
-Create the namespace:
+With Argo CD installed in the intended lab cluster, bootstrap the approved `main` Application:
 
 ```bash
-kubectl create namespace argocd
+kubectl apply -f argocd/project.yaml
+kubectl apply -f argocd/application.yaml
+kubectl -n argocd get application nginx
+kubectl -n nginx get deployments,pods,services,pdb
 ```
 
-Install Argo CD:
+Access NGINX locally using `kubectl -n nginx port-forward service/nginx-service 8080:80`, then open http://localhost:8080.
 
-```bash
-kubectl apply \
-  --namespace argocd \
-  --filename https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
-```
+The destructive drift and eviction tests are restricted to the isolated GitHub Actions lab. Run them via the [validation workflow](https://github.com/AZ1600/platform-engineering-gitops-argocd/actions/workflows/validate-manifests.yaml), not against a shared or production cluster.
 
-Wait for the Argo CD deployments:
+For detailed installation, UI access, troubleshooting and the original implementation walkthrough, see the [historical implementation guide](docs/gitops-implementation-guide.md).
 
-```bash
-kubectl wait \
-  --namespace argocd \
-  --for=condition=Available \
-  deployment \
-  --all \
-  --timeout=300s
-```
+## Technical evidence
 
-Confirm the Pods:
-
-```bash
-kubectl get pods --namespace argocd
-```
-
----
-
-# Open the Argo CD Interface
-
-Forward a local port:
-
-```bash
-kubectl port-forward \
-  --namespace argocd \
-  service/argocd-server \
-  8082:443
-```
-
-Open:
-
-```text
-https://localhost:8082
-```
-
-The browser may display a certificate warning because the local Argo CD server uses a self-signed certificate.
-
-Retrieve the initial administrator password:
-
-```bash
-kubectl get secret argocd-initial-admin-secret \
-  --namespace argocd \
-  --output jsonpath='{.data.password}' |
-  base64 --decode
-
-echo
-```
-
-Sign in with:
-
-```text
-username: admin
-```
-
----
-
-# Bootstrap the GitOps Application
-
-Apply the Argo CD project first:
-
-```bash
-kubectl apply --filename argocd/project.yaml
-```
-
-Then apply the Application:
-
-```bash
-kubectl apply --filename argocd/application.yaml
-```
-
-Argo CD will create the `nginx` namespace and synchronize the manifests automatically.
-
----
-
-# Verify the Deployment
-
-Check the Argo CD Application:
-
-```bash
-kubectl get application nginx --namespace argocd
-```
-
-Expected status:
-
-```text
-NAME    SYNC STATUS   HEALTH STATUS
-nginx   Synced        Healthy
-```
-
-Check Kubernetes resources:
-
-```bash
-kubectl get all --namespace nginx
-```
-
-Verify the rollout:
-
-```bash
-kubectl rollout status \
-  deployment/nginx \
-  --namespace nginx
-```
-
-Check the Pods:
-
-```bash
-kubectl get pods --namespace nginx
-```
-
----
-
-# Verify Workload Security
-
-## Verify Non-Root Execution
-
-Select a Pod:
-
-```bash
-POD_NAME=$(kubectl get pods \
-  --namespace nginx \
-  --selector app=nginx \
-  --output jsonpath='{.items[0].metadata.name}')
-```
-
-Check the user inside the container:
-
-```bash
-kubectl exec \
-  --namespace nginx \
-  "$POD_NAME" \
-  -- id
-```
-
-Expected output should show UID and GID `101`.
-
----
-
-## Verify ServiceAccount Token Protection
-
-Check the Deployment configuration:
-
-```bash
-kubectl get deployment nginx \
-  --namespace nginx \
-  --output jsonpath='{.spec.template.spec.automountServiceAccountToken}{"\n"}'
-```
-
-Expected:
-
-```text
-false
-```
-
-The application does not require Kubernetes API access, so automatically exposing a ServiceAccount credential is unnecessary.
-
----
-
-# Access the Application
-
-Forward the Service locally:
-
-```bash
-kubectl port-forward \
-  --namespace nginx \
-  service/nginx-service \
-  8080:80
-```
-
-Open:
-
-```text
-http://localhost:8080
-```
-
-Keep the terminal process running while accessing the application.
-
-If port `8080` is already in use:
-
-```bash
-kubectl port-forward \
-  --namespace nginx \
-  service/nginx-service \
-  8081:80
-```
-
-Then open:
-
-```text
-http://localhost:8081
-```
-
----
-
-# Project Evidence
-
-The screenshots below provide evidence of the complete GitOps workflow rather than showing configuration files alone.
-
----
-
-## Argo CD Resource Tree
+### Argo CD resource tree (local lab)
 
 ![Argo CD resource tree](docs/screenshots/argocd-resource-tree.png)
 
-The Argo CD resource tree shows the deployed application and its Kubernetes resources.
-
-The application is reported as:
-
-```text
-Synced
-Healthy
-```
-
-This confirms that the live Kubernetes environment matches the desired state stored in Git.
-
-The resource tree also provides visibility into the Deployment, Service and running Pods managed through the GitOps workflow.
-
----
-
-## Protected Pull Request Validation
-
-![Protected pull request validation](docs/screenshots/protected-pr-validation.png)
-
-Changes are introduced through pull requests rather than applied directly to the protected `main` branch.
-
-The validation workflow checks YAML quality and Kubernetes manifest schemas before the change is allowed to become the approved desired state.
-
-This example also documents the migration of NGINX to a hardened non-root workload using:
-
-- Read-only filesystem
-- Dropped Linux capabilities
-- Unprivileged container image
-- Digest pinning
-- RuntimeDefault seccomp
-- Disabled automatic ServiceAccount token mounting
-
-The pull request provides an auditable record of both the engineering change and its validation.
-
----
-
-## Deployed NGINX Application
-
-![Deployed NGINX application](docs/screenshots/nginx-application.png)
-
-The NGINX workload is accessible through the Kubernetes Service using local port forwarding.
-
-This screenshot demonstrates that the Git-managed Kubernetes configuration produced a functioning application rather than only passing static validation.
-
----
-
-## Kubernetes Resources
+### Kubernetes resources (local lab)
 
 ![Kubernetes resources](docs/screenshots/kubectl-resources.png)
 
-The deployed resources can also be verified independently using `kubectl`.
+Additional evidence: [original project overview](docs/screenshots/gitops-argocd-overview.png), [protected pull request](docs/screenshots/protected-pr-validation.png), [NGINX application](docs/screenshots/nginx-application.png).
 
-This provides runtime evidence for:
+Automated validation evidence:
 
-- Deployment
-- Service
-- Pods
-- Pod readiness
-- Replica availability
-- Namespace state
+| Upgrade | Evidence |
+| --- | --- |
+| Kubernetes runtime security | [PR #14](https://github.com/AZ1600/platform-engineering-gitops-argocd/pull/14) · [CI run](https://github.com/AZ1600/platform-engineering-gitops-argocd/actions/runs/46920456048) |
+| Disruption protection and recovery | [PR #15](https://github.com/AZ1600/platform-engineering-gitops-argocd/pull/15) · [CI run](https://github.com/AZ1600/platform-engineering-gitops-argocd/actions/runs/46922196822) |
+| Argo CD self-healing | [PR #16](https://github.com/AZ1600/platform-engineering-gitops-argocd/pull/16) · [CI run](https://github.com/AZ1600/platform-engineering-gitops-argocd/actions/runs/46927561158) |
+| CI hardening and dependency automation | [PR #17](https://github.com/AZ1600/platform-engineering-gitops-argocd/pull/17) · [CI run](https://github.com/AZ1600/platform-engineering-gitops-argocd/actions/runs/46931781853) |
 
-Using both Argo CD and `kubectl` provides visibility from the GitOps control plane and the Kubernetes runtime.
+## Scope and next steps
 
----
+This is a local and ephemeral-CI GitOps lab, not a production deployment. Possible extensions include multi-node scheduling and topology spread, NetworkPolicy enforcement, Kustomize environment overlays, admission policies, vulnerability scanning and operational monitoring.
 
-# Troubleshooting
-
-## Argo CD Namespace Not Found
-
-Check:
-
-```bash
-kubectl get namespace argocd
-kubectl get pods --namespace argocd
-```
-
-If the namespace does not exist, install Argo CD before applying the `Application` and `AppProject` resources.
-
----
-
-## Application Remains OutOfSync
-
-Request a hard refresh:
-
-```bash
-kubectl annotate application nginx \
-  --namespace argocd \
-  argocd.argoproj.io/refresh=hard \
-  --overwrite
-```
-
-Check again:
-
-```bash
-kubectl get application nginx --namespace argocd
-```
-
----
-
-## Application Reports Missing
-
-Inspect the Application:
-
-```bash
-kubectl get application nginx \
-  --namespace argocd \
-  --output yaml
-```
-
-Verify:
-
-- Repository URL
-- Target revision
-- Manifest path
-- Destination cluster
-- Destination namespace
-
----
-
-## Local Port Already in Use
-
-Stop the previous process with:
-
-```text
-Ctrl+C
-```
-
-or choose another port:
-
-```bash
-kubectl port-forward \
-  --namespace nginx \
-  service/nginx-service \
-  8081:80
-```
-
----
-
-## Validation Workflow Fails
-
-Run Yamllint locally:
-
-```bash
-yamllint manifests argocd .github/workflows
-```
-
-Run Kubeconform:
-
-```bash
-docker run --rm \
-  --volume "${PWD}:/work" \
-  ghcr.io/yannh/kubeconform:v0.7.0@sha256:85dbef6b4b312b99133decc9c6fc9495e9fc5f92293d4ff3b7e1b30f5611823c \
-  -strict \
-  -summary \
-  /work/manifests
-```
-
----
-
-# Engineering Principles
-
-## Git Is the Source of Truth
-
-The approved configuration stored in Git represents the desired state.
-
----
-
-## Changes Go Through Review
-
-Infrastructure configuration should follow the same review practices as application code.
-
----
-
-## Validate Before Reconcile
-
-Configuration is checked before reaching the protected branch and subsequently being consumed by Argo CD.
-
----
-
-## Minimize Runtime Privileges
-
-The application workload receives only the permissions required to run.
-
----
-
-## Reconciliation Over Manual Repair
-
-Argo CD continuously detects drift and drives the environment back toward the declared desired state.
-
----
-
-## Runtime Verification Matters
-
-Passing CI verifies configuration structure.
-
-It does not prove that the workload functions correctly.
-
-Runtime verification is therefore performed separately using Kubernetes and Argo CD.
-
----
-
-# Learning Outcomes
-
-This project demonstrates:
-
-- GitOps continuous delivery
-- Declarative Kubernetes configuration
-- Argo CD Applications
-- Argo CD Projects
-- Automated synchronization
-- Automatic pruning
-- Self-healing
-- Protected pull-request workflows
-- Kubernetes schema validation in CI
-- YAML quality validation
-- Secure non-root container execution
-- Container image digest pinning
-- Read-only container filesystems
-- Kubernetes workload security controls
-- Health probes
-- CPU and memory requests and limits
-- Rolling deployment strategies
-- Operational verification
-- Troubleshooting
-- Technical documentation with runtime evidence
-
----
-
-# Future Improvements
-
-Planned improvements include:
-
-- Add Kustomize base and environment overlays
-- Add development, staging and production environments
-- Add namespace `ResourceQuota` and `LimitRange` policies
-- Add a Kubernetes `NetworkPolicy`
-- Add a `PodDisruptionBudget`
-- Add topology-spread constraints
-- Add Trivy container and configuration scanning
-- Add Dependabot or Renovate
-- Add Kyverno or Gatekeeper policy enforcement
-- Add Prometheus metrics
-- Add Grafana dashboards
-- Add operational alerts
-- Add deployment and incident runbooks
-- Add Argo CD `ApplicationSet`
-- Validate Argo CD custom resources in CI
-- Provision Amazon EKS using Terraform or OpenTofu
-
----
-
-# Project Status
-
-The current project demonstrates a working local GitOps lifecycle:
-
-```text
-Feature Branch
-      ↓
-Pull Request
-      ↓
-CI Validation
-      ↓
-Protected Main
-      ↓
-Argo CD
-      ↓
-Kubernetes
-      ↓
-Healthy + Synced
-```
-
-The application has been tested using Docker Desktop Kubernetes.
-
-Cloud deployment to Amazon EKS remains a future extension rather than a current production deployment.
-
----
-
-# Author
-
-**Olawale Azeez**
-
-Cloud Engineer | Platform Engineer | DevOps Engineer
-
-Focused on Kubernetes, GitOps, Platform Engineering, AWS, Infrastructure as Code, CI/CD, observability and cloud-native engineering.
-
-GitHub: https://github.com/AZ1600
+The project demonstrates Git as the source of truth, policy-driven change control, least-privilege workload configuration, automated runtime verification and reconciliation rather than manual repair.
