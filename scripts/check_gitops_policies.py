@@ -85,8 +85,19 @@ def validate_documents(documents):
                 "container must drop all Linux capabilities")
         require(bool(nested(container, "readinessProbe")), "readiness probe required")
         require(bool(nested(container, "livenessProbe")), "liveness probe required")
-        require(bool(nested(container, "resources", "requests")), "resource requests required")
-        require(bool(nested(container, "resources", "limits")), "resource limits required")
+        # Use the demo's fixed units so comparisons need no unit conversion.
+        for name, unit in (("cpu", "m"), ("memory", "Mi")):
+            amounts = {}
+            for section in ("requests", "limits"):
+                raw = nested(container, "resources", section, name)
+                if isinstance(raw, str) and re.fullmatch(r"([1-9][0-9]*)" + unit, raw):
+                    amounts[section] = int(raw[:-len(unit)])
+                else:
+                    errors.append(f"resources.{section}.{name} must be a positive "
+                                  f"whole number followed by {unit}")
+            if len(amounts) == 2:
+                require(amounts["requests"] <= amounts["limits"],
+                        f"requests.{name} exceeds limits.{name}")
 
     labels = nested(deploy, "spec", "template", "metadata", "labels") or {}
     selector = nested(deploy, "spec", "selector", "matchLabels") or {}
