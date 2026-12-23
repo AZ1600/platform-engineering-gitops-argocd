@@ -100,6 +100,19 @@ def validate_documents(documents):
 
     require(nested(deploy, "spec", "replicas") == 2,
             "retain two NGINX replicas")
+
+    # Keep rollout capacity explicit, independent of the disruption budget.
+    strategy = nested(deploy, "spec", "strategy")
+    require(nested(strategy, "type") == "RollingUpdate",
+            "retain the RollingUpdate strategy")
+    for field, expected in (("maxUnavailable", 0), ("maxSurge", 1)):
+        value = nested(strategy, "rollingUpdate", field)
+        require(type(value) is int and value == expected,
+                f"set rollingUpdate.{field} to the integer {expected}")
+    ready = nested(deploy, "spec", "minReadySeconds")
+    require(type(ready) is int and ready >= 5,
+            "set minReadySeconds to at least 5")
+
     require(nested(pdb, "apiVersion") == "policy/v1"
             and nested(pdb, "kind") == "PodDisruptionBudget",
             "expected policy/v1 PodDisruptionBudget")
