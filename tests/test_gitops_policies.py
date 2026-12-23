@@ -17,6 +17,58 @@ class GitOpsPolicyTests(unittest.TestCase):
         violations = validate_documents(self.docs)
         self.assertTrue(any(part in x for x in violations), violations)
 
+    def resources(self):
+        pod = self.docs["manifests/deployment.yaml"]["spec"]["template"]["spec"]
+        return pod["containers"][0]["resources"]
+
+    def test_requires_each_resource_field(self):
+        for section in ("requests", "limits"):
+            for name in ("cpu", "memory"):
+                with self.subTest(section=section, name=name):
+                    values = self.resources()[section]
+                    original = values.pop(name)
+                    self.expect_rejected(f"{section}.{name}")
+                    values[name] = original
+
+    def test_rejects_invalid_resource_blocks(self):
+        for section in ("requests", "limits"):
+            for value in (None, [], "invalid", {}):
+                with self.subTest(section=section, value=value):
+                    resources = self.resources()
+                    original = resources[section]
+                    resources[section] = value
+                    self.expect_rejected(f"{section}.cpu")
+                    self.expect_rejected(f"{section}.memory")
+                    resources[section] = original
+
+    def test_requires_positive_millicores(self):
+        for value in ("0m", "-1m", "1.5m", "0.1", "50Mi", True, 50, None):
+            with self.subTest(value=value):
+                self.resources()["requests"]["cpu"] = value
+                self.expect_rejected("requests.cpu")
+
+    def test_requires_positive_mebibytes(self):
+        for value in ("0Mi", "-1Mi", "1Gi", "64M", "64m", False, 64, None):
+            with self.subTest(value=value):
+                self.resources()["limits"]["memory"] = value
+                self.expect_rejected("limits.memory")
+
+    def test_rejects_cpu_request_above_limit(self):
+        self.resources()["requests"]["cpu"] = "201m"
+        self.expect_rejected("requests.cpu exceeds limits.cpu")
+
+    def test_rejects_memory_request_above_limit(self):
+        self.resources()["limits"]["memory"] = "63Mi"
+        self.expect_rejected("requests.memory exceeds limits.memory")
+
+    def test_accepts_requests_equal_to_limits(self):
+        self.resources()["requests"] = self.resources()["limits"].copy()
+        self.assertEqual(validate_documents(self.docs), [])
+
+    def test_compares_quantities_numerically(self):
+        self.resources()["requests"] = {"cpu": "90m", "memory": "96Mi"}
+        self.assertEqual(validate_documents(self.docs), [])
+
     def test_current_manifests_pass(self):
         self.assertEqual(validate_documents(self.docs), [])
 

@@ -399,10 +399,11 @@ Passing schema validation alone does not guarantee that configuration is safe. A
 
 ## GitOps Security Policy Regression Checks
 
-CI also runs `scripts/check_gitops_policies.py` and 29 regression tests in `tests/test_gitops_policies.py`. These repository-specific checks preserve the hardened NGINX workload and scoped Argo CD settings, including:
+CI also runs `scripts/check_gitops_policies.py` and 37 regression tests in `tests/test_gitops_policies.py`. These repository-specific checks preserve the hardened NGINX workload and scoped Argo CD settings, including:
 
 - Non-root execution, disabled ServiceAccount token mounting, read-only root filesystem, dropped capabilities and digest-pinned image
-- Probes, resource budgets, private ClusterIP Service and consistent Pod selectors
+- Probes, private ClusterIP Service and consistent Pod selectors
+- CPU and memory requests and limits for NGINX. Each request must be at or below its limit. This demo uses positive whole millicores (`50m`) and mebibytes (`64Mi`) without leading zeros. Convert other formats such as `1Gi` to `1024Mi` before committing.
 - Two replicas with an explicit `RollingUpdate` strategy, integer `maxUnavailable: 0` and `maxSurge: 1`
 - At least five seconds of continuous readiness before a new Pod counts as available
 - A matching PodDisruptionBudget that requires one available replica for voluntary evictions
