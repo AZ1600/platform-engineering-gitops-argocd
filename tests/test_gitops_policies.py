@@ -48,6 +48,54 @@ class GitOpsPolicyTests(unittest.TestCase):
         self.docs["manifests/service.yaml"]["spec"]["type"] = "LoadBalancer"
         self.expect_rejected("ClusterIP")
 
+    def test_rejects_missing_automated_sync(self):
+        del self.docs["argocd/application.yaml"]["spec"]["syncPolicy"]["automated"]
+        self.expect_rejected("automated sync")
+
+    def test_rejects_disabled_or_ambiguous_sync(self):
+        auto = self.docs["argocd/application.yaml"]["spec"]["syncPolicy"]["automated"]
+        for value in (False, "true", 1, None):
+            with self.subTest(value=value):
+                auto["enabled"] = value
+                self.expect_rejected("automated sync")
+
+    def test_accepts_explicit_sync_and_reordered_options(self):
+        sync = self.docs["argocd/application.yaml"]["spec"]["syncPolicy"]
+        sync["automated"]["enabled"] = True
+        sync["syncOptions"].reverse()
+        self.assertEqual(validate_documents(self.docs), [])
+
+    def test_requires_self_healing_and_pruning(self):
+        auto = self.docs["argocd/application.yaml"]["spec"]["syncPolicy"]["automated"]
+        for key in ("selfHeal", "prune"):
+            with self.subTest(key=key, missing=True):
+                del auto[key]
+                self.expect_rejected(key)
+            for value in (False, 1, "true", None):
+                with self.subTest(key=key, value=value):
+                    auto[key] = value
+                    self.expect_rejected(key)
+            auto[key] = True
+
+    def test_preserves_empty_state_protection(self):
+        auto = self.docs["argocd/application.yaml"]["spec"]["syncPolicy"]["automated"]
+        del auto["allowEmpty"]
+        self.expect_rejected("empty desired state")
+        for value in (True, 0, "false"):
+            with self.subTest(value=value):
+                auto["allowEmpty"] = value
+                self.expect_rejected("empty desired state")
+
+    def test_rejects_missing_or_changed_sync_options(self):
+        sync = self.docs["argocd/application.yaml"]["spec"]["syncPolicy"]
+        options = sync.pop("syncOptions")
+        self.expect_rejected("syncOptions")
+        for value in (options[:1], options[1:], options + ["PruneLast=false"],
+                      options + ["Replace=true"], options + options, [None, {}]):
+            with self.subTest(value=value):
+                sync["syncOptions"] = value
+                self.expect_rejected("syncOptions")
+
     def test_rejects_tracking_unreviewed_branch(self):
         self.docs["argocd/application.yaml"]["spec"]["source"]["targetRevision"] = "development"
         self.expect_rejected("reviewed main")
