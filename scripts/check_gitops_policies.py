@@ -134,7 +134,19 @@ def validate_documents(documents):
     expected_destination = {"server": "https://kubernetes.default.svc", "namespace": "nginx"}
     require(nested(app, "spec", "destination") == expected_destination,
             "Argo CD Application destination must remain nginx namespace in-cluster")
-    require(nested(app, "spec", "syncPolicy", "automated", "allowEmpty") is False,
+    sync = nested(app, "spec", "syncPolicy")
+    auto = nested(sync, "automated")
+    # This demo omits enabled by default. Require a literal true if supplied.
+    require(isinstance(auto, dict) and auto.get("enabled", True) is True,
+            "retain automated sync with enabled omitted or true")
+    for key in ("selfHeal", "prune"):
+        require(nested(auto, key) is True, f"Argo CD must keep {key} enabled")
+
+    options = nested(sync, "syncOptions")
+    require(isinstance(options, list) and len(options) == 2
+            and "CreateNamespace=true" in options and "PruneLast=true" in options,
+            "syncOptions must contain only CreateNamespace=true and PruneLast=true")
+    require(nested(auto, "allowEmpty") is False,
             "Argo CD must not prune on an empty desired state")
 
     require(nested(project, "spec", "sourceRepos") == [REPOSITORY],
