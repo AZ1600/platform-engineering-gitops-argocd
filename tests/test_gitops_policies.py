@@ -65,6 +65,44 @@ class GitOpsPolicyTests(unittest.TestCase):
         self.expect_rejected("cluster resource allowlist")
 
 
+    def test_rejects_recreate_rollout(self):
+        self.docs["manifests/deployment.yaml"]["spec"]["strategy"] = {"type": "Recreate"}
+        self.expect_rejected("RollingUpdate strategy")
+
+    def test_rejects_missing_strategy(self):
+        del self.docs["manifests/deployment.yaml"]["spec"]["strategy"]
+        self.expect_rejected("RollingUpdate strategy")
+
+    def test_requires_zero_unavailable(self):
+        rollout = self.docs["manifests/deployment.yaml"]["spec"]["strategy"]["rollingUpdate"]
+        for value in (1, "50%", False, None):
+            with self.subTest(value=value):
+                rollout["maxUnavailable"] = value
+                self.expect_rejected("maxUnavailable")
+
+    def test_requires_one_surge_replica(self):
+        rollout = self.docs["manifests/deployment.yaml"]["spec"]["strategy"]["rollingUpdate"]
+        for value in (0, 2, "100%", True, None):
+            with self.subTest(value=value):
+                rollout["maxSurge"] = value
+                self.expect_rejected("maxSurge")
+
+    def test_rejects_implicit_rollout_limits(self):
+        del self.docs["manifests/deployment.yaml"]["spec"]["strategy"]["rollingUpdate"]
+        self.expect_rejected("maxUnavailable")
+        self.expect_rejected("maxSurge")
+
+    def test_rejects_shortened_readiness_window(self):
+        spec = self.docs["manifests/deployment.yaml"]["spec"]
+        for value in (0, 4, True, None):
+            with self.subTest(value=value):
+                spec["minReadySeconds"] = value
+                self.expect_rejected("minReadySeconds")
+
+    def test_accepts_longer_readiness_window(self):
+        self.docs["manifests/deployment.yaml"]["spec"]["minReadySeconds"] = 10
+        self.assertEqual(validate_documents(self.docs), [])
+
     def test_rejects_single_replica(self):
         self.docs["manifests/deployment.yaml"]["spec"]["replicas"] = 1
         self.expect_rejected("two NGINX replicas")
