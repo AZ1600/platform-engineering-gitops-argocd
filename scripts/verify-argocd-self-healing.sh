@@ -31,10 +31,29 @@ k apply --server-side --force-conflicts \
   -n argocd \
   -f https://raw.githubusercontent.com/argoproj/argo-cd/79451a971995f2e3d61cb6dd222755f78c172afd/manifests/install.yaml
 
-k wait --for=condition=Established \
-  crd/applications.argoproj.io \
-  crd/appprojects.argoproj.io \
-  --timeout=120s
+# Newly created CRDs can briefly expose null status.conditions to kubectl.
+wait_for_argocd_crds() {
+  local deadline=$((SECONDS + 120)) remaining output
+  local missing='error: .status.conditions accessor error: <nil> is of the type <nil>, expected []interface{}'
+  while (( SECONDS < deadline )); do
+    remaining=$((deadline - SECONDS))
+    if output=$(k wait --for=condition=Established \
+      crd/applications.argoproj.io crd/appprojects.argoproj.io \
+      --timeout="${remaining}s" 2>&1); then
+      printf '%s\n' "$output"
+      return 0
+    fi
+    printf '%s\n' "$output" >&2
+    if [[ "${output##*$'\n'}" != "$missing" ]]; then
+      return 1
+    fi
+    sleep 2
+  done
+  echo "Timed out waiting for Argo CD CRDs to become Established" >&2
+  return 1
+}
+
+wait_for_argocd_crds
 
 k -n argocd rollout status \
   deployment/argocd-redis --timeout=300s
